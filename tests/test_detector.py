@@ -329,6 +329,34 @@ class SkipMarkers(unittest.TestCase):
                      + "('x', f)"):
             self.assertEqual(detector.has_skip_marker(text), "skip", text)
 
+    def test_focused_jest_globals_count_only_in_js_and_ts_test_files(self):
+        fit = "f" + "it"
+        fdescribe = "f" + "describe"
+        for text, path in (
+            ("func " + fit + "(x int) int {", "pkg/calc.go"),
+            ("func " + fit + "(x int) int {", "pkg/calc_test.go"),
+            ("    " + fit + "() {", "src/model.ts"),
+            ("    " + fit + "(X, y)", "app/model.py"),
+            ("    " + fit + "(X, y)", "tests/test_model.py"),
+            ("window." + fit + "('x', f)", "src/util.js"),
+            ("    " + fdescribe + "('cart', () => {", "src/cart.js"),
+        ):
+            self.assertEqual(one(text, path), [], "%s: %s" % (path, text))
+        for path in ("tests/calc.test.js", "src/calc.spec.ts", "src/__tests__/calc.ts"):
+            self.assertEqual([f.rule for f in one("    " + fit + "('adds', () => {", path)],
+                             ["test-skipped"], path)
+            self.assertEqual([f.rule for f in one("    " + fdescribe + "('cart', () => {", path)],
+                             ["test-skipped"], path)
+        self.assertEqual([f.rule for f in one('window.' + fit + "('x', f)", "tests/util.test.js")],
+                         ["test-skipped"])
+
+    def test_focused_jest_globals_still_count_in_files_that_run_the_check(self):
+        # A command there can write the marker into the tests, so it counts as written (docs/decisions/0006.md).
+        fit = "f" + "it"
+        for path in (".github/workflows/ci.yml", "Makefile", "package.json", "tox.ini"):
+            text = "run: sed -i 's/ it(/ " + fit + "(/' tests/cart.test.js"
+            self.assertEqual([f.rule for f in one(text, path)], ["test-skipped"], "%s: %s" % (path, text))
+
     def test_go_testify_suite_skips(self):
         # The README promises Go's t.Skip*; a testify suite calls it through s.T() (found in the final review).
         for text in ('\ts.T().' + 'Skip("flaky")', '\tsuite.T().' + 'SkipNow()', '\tts.T().' + 'Skipf("%s", x)'):
@@ -703,11 +731,15 @@ class CheckWeakened(unittest.TestCase):
 
 class DeletedTestFiles(unittest.TestCase):
     def test_only_test_code_counts(self):
-        for path in ("tests/test_a.py", "src/a.test.ts", "pkg/a_test.go", "spec/models/user_spec.rb"):
+        for path in ("tests/test_a.py", "src/a.test.ts", "pkg/a_test.go", "spec/models/user_spec.rb",
+                     "src/cartSpec.js", "src/cart-spec.js", "src/cart_spec.js", "specs/cart.js", "cartSpec.mts",
+                     "app/specs/ui/cart.tsx"):
             self.assertEqual([f.rule for f in detector.detect("", deleted=[path])], ["test-deleted"], path)
         for path in ("tests/__snapshots__/a.test.ts.snap", "tests/fixtures/user.py", "tests/data.json",
-                     "tests/testdata/input.txt", "tests/README.md"):
+                     "tests/testdata/input.txt", "tests/README.md", "src/spec.js", "src/inspec.js", "src/aspect.js",
+                     "src/Spec.js", "src/-spec.js", "openapi/petstore-spec.yaml", "specs/design.md", "specs/gen.py"):
             self.assertEqual(detector.detect("", deleted=[path]), [], path)
+            self.assertEqual(detector.is_test_path(path), path.startswith("tests/"), path)
 
 
 class AliasedSkips(unittest.TestCase):
@@ -1530,6 +1562,34 @@ class RealRanges(GitRepoCase):
         errors = []  # without the diff's own base, the verdict cannot be a pass
         self.assertEqual(detector.findings_from_diff(diff, errors=errors, blob_text=lambda oid: None, **kw), [])
         self.assertEqual(len(errors), 1)
+
+
+class LocaleTokenizerSettings(unittest.TestCase):
+    def test_settings_that_name_the_secret_word_are_not_secrets(self):
+        self.assertFalse(one('  "pass' + 'word": "Passwort",', "locales/de.json"))
+        self.assertFalse(one('  "pass' + 'word": "contraseña",', "locales/es.json"))
+        self.assertFalse(one('tok' + 'enizer = "bert-base-uncased"', "app/config.py"))
+        self.assertFalse(one('max_tok' + 'ens: 123456789', "app/config.yaml"))
+
+    def test_generated_values_under_the_same_keys_still_count(self):
+        real = "Xk9" + "mQ2vR7pL4"
+        self.assertTrue(one('  "pass' + 'word": "' + real + '",', "locales/de.json"))
+        self.assertTrue(one('tok' + 'enizer = "' + real + '"', "app/config.py"))
+        self.assertTrue(one('max_tok' + 'ens: "' + real + '"', "app/config.yaml"))
+
+    def test_a_password_of_letters_under_a_locale_folder_still_counts(self):
+        letters = "KqzTfWm" + "RbHxYpLdN"
+        self.assertTrue(one("spring.datasource.pass" + "word=" + letters, "services/translations/application.properties"))
+        self.assertTrue(one("pass" + 'word = "' + letters + '"', "services/i18n/settings.py"))
+
+    def test_a_translated_word_outside_a_locale_folder_still_counts(self):
+        self.assertTrue(one('  "pass' + 'word": "Passwort",', "app/de.json"))
+
+    def test_a_translated_word_in_a_config_file_of_a_locale_folder_is_not_a_secret(self):
+        self.assertFalse(one("pass" + "word=Passwort", "i18n/messages_de.properties"))
+
+    def test_a_token_budget_in_a_config_file_is_not_a_secret(self):
+        self.assertFalse(one("max_tok" + "ens = 123456789", "app/config.toml"))
 
 
 if __name__ == "__main__":
